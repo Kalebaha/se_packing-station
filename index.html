@@ -3,112 +3,391 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>HUPAST Modular — Етап 2 (API & Cache Check)</title>
+    <title>Пакувальна Станція — Етап 3 (Сесії та Завантаження)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
     <link rel="stylesheet" href="css/styles.css">
 </head>
-<body class="bg-slate-100 text-slate-800 p-4">
-    <div class="max-w-3xl mx-auto bg-white rounded-lg shadow-sm border border-slate-200 p-5 space-y-4">
-        <div class="flex items-center justify-between border-b pb-3">
-            <div class="flex items-center gap-2">
-                <i class="fa-solid fa-layer-group text-blue-600 text-xl"></i>
-                <div>
-                    <h1 class="text-base font-bold text-slate-800">HUPAST (GitHub Pages + Google Sheets) — Етап 2</h1>
-                    <p class="text-[11px] text-slate-500">Перевірка модулів, Google Apps Script API та кешу IndexedDB</p>
-                </div>
-            </div>
-            <span id="apiBadge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border">
-                Очікування перевірки
-            </span>
-        </div>
-
-        <div class="flex flex-wrap gap-2">
-            <button id="btnPing" type="button" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded text-xs font-bold">
-                <i class="fa-solid fa-plug mr-1"></i> Перевірити з'єднання (Ping)
-            </button>
-            <button id="btnLoadMaster" type="button" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded text-xs font-bold">
-                <i class="fa-solid fa-database mr-1"></i> Завантажити MasterData з Sheets
-            </button>
-            <button id="btnTestSound" type="button" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded text-xs font-bold">
-                <i class="fa-solid fa-volume-high mr-1"></i> Тест звуку
-            </button>
-        </div>
-
-        <div class="bg-slate-900 text-emerald-300 font-mono text-[11px] rounded p-3 h-56 overflow-y-auto" id="logBox">
-            <div>[INIT] Модульний каркас завантажено. Натисніть «Перевірити з'єднання (Ping)».</div>
-        </div>
-    </div>
+<body class="bg-slate-100 text-slate-800">
+    <div id="root"></div>
 
     <script type="module">
         import { APP_CONFIG } from './js/config.js';
-        import { sheetsApi, cacheMasterData, getCachedMasterData } from './js/api.js';
-        import { buildMasterLookup } from './js/utils.js';
+        import { sheetsApi, cacheMasterData, getCachedMasterData, cacheSessionSnapshot, getCachedSessionSnapshot } from './js/api.js';
+        import { buildMasterLookup, parseMasterExcelRows, parseTasksExcelRows, rebuildRawTasksFromSavedTasks } from './js/utils.js';
         import { sound } from './js/sound.js';
+        import { TaskListPanel } from './js/components/TaskListPanel.js';
+        import { SessionDataModal } from './js/components/SessionDataModal.js';
 
-        const logBox = document.getElementById('logBox');
-        const apiBadge = document.getElementById('apiBadge');
+        const h = React.createElement;
+        const { useState, useEffect, useMemo, useCallback } = React;
 
-        function log(msg, isError = false) {
-            const line = document.createElement('div');
-            if (isError) line.className = 'text-rose-400';
-            const time = new Date().toLocaleTimeString();
-            line.textContent = `[${time}] ${msg}`;
-            logBox.appendChild(line);
-            logBox.scrollTop = logBox.scrollHeight;
+        function App() {
+            const [sessions, setSessions] = useState([]);
+            const [isLoadingSessions, setIsLoadingSessions] = useState(false);
+            const [activeSession, setActiveSession] = useState(null);
+            const [isSyncing, setIsSyncing] = useState(false);
+            const [showDataModal, setShowDataModal] = useState(false);
+
+            const [masterData, setMasterData] = useState([]);
+            const [tasks, setTasks] = useState([]);
+            const [rawTasks, setRawTasks] = useState([]);
+            const [hus, setHus] = useState([]);
+
+            const [taskFilter, setTaskFilter] = useState('all');
+            const [taskSort, setTaskSort] = useState('default');
+            const [taskSearchTerm, setTaskSearchTerm] = useState('');
+            const [expandedTaskRefs, setExpandedTaskRefs] = useState({});
+            const [statusBanner, setStatusBanner] = useState({ type: 'info', text: 'Ініціалізація...' });
+
+            const masterLookup = useMemo(() => buildMasterLookup(masterData), [masterData]);
+
+            const snRequiredMaterialsSet = useMemo(() => {
+                const set = new Set();
+                rawTasks.forEach(r => {
+                    if (String(r.Pofl || '').trim().toUpperCase() === 'Z001') set.add(r.Material);
+                });
+                tasks.forEach(t => {
+                    if (t.requiresSn || String(t.Pofl || '').trim().toUpperCase() === 'Z001') set.add(t.Reference);
+                });
+                return set;
+            }, [rawTasks, tasks]);
+
+            const sortedTasks = useMemo(() => {
+                let res = [...tasks];
+                if (taskFilter === 'remaining') res = res.filter(t => t.Packed_Qty < t.Planned_Qty && !t.discrepancy_fixed);
+                else if (taskFilter === 'packed') res = res.filter(t => t.Packed_Qty >= t.Planned_Qty);
+                else if (taskFilter === 'discrepancy') res = res.filter(t => t.discrepancy_fixed);
+                else if (taskFilter === 'sn') res = res.filter(t => t.requiresSn || snRequiredMaterialsSet.has(t.Reference));
+
+                const q = taskSearchTerm.trim().toLowerCase();
+                if (q) {
+                    const tokens = q.split(/\s+/).filter(Boolean);
+                    res = res.filter(t => {
+                        const m = masterLookup.byRef.get(String(t.Reference || '').toUpperCase());
+                        const hay = [
+                            t.Reference, t.BUn, t.Delivery_No, t.TO_No, t.Shipment_No,
+                            t.StorageBin, t.StorageType, m?.Description || '', m?.EAN_Code || ''
+                        ].join(' ').toLowerCase();
+                        return tokens.every(tok => hay.includes(tok));
+                    });
+                }
+
+                if (taskSort === 'qty-desc') res.sort((a, b) => b.Planned_Qty - a.Planned_Qty);
+                else if (taskSort === 'qty-asc') res.sort((a, b) => a.Planned_Qty - b.Planned_Qty);
+                return res;
+            }, [tasks, taskFilter, taskSort, taskSearchTerm, snRequiredMaterialsSet, masterLookup]);
+
+            const refreshSessions = useCallback(async () => {
+                setIsLoadingSessions(true);
+                try {
+                    const res = await sheetsApi.getSessions();
+                    setSessions(res.sessions || []);
+                } catch (err) {
+                    setStatusBanner({ type: 'error', text: `Помилка завантаження сесій: ${err.message}` });
+                } finally {
+                    setIsLoadingSessions(false);
+                }
+            }, []);
+
+            const loadSessionById = useCallback(async (sessionId) => {
+                setIsSyncing(true);
+                try {
+                    const res = await sheetsApi.getSessionData(sessionId);
+                    const loadedTasks = res.tasks || [];
+                    const rebuiltRaw = rebuildRawTasksFromSavedTasks(loadedTasks);
+                    const loadedHus = res.hus || [];
+
+                    setActiveSession(res.session);
+                    setTasks(loadedTasks);
+                    setRawTasks(rebuiltRaw);
+                    setHus(loadedHus);
+
+                    localStorage.setItem(APP_CONFIG.storageKeys.activeSessionId, String(sessionId));
+                    await cacheSessionSnapshot({
+                        session: res.session,
+                        tasks: loadedTasks,
+                        rawTasks: rebuiltRaw,
+                        hus: loadedHus
+                    });
+
+                    setStatusBanner({
+                        type: 'success',
+                        text: `Відкрито сесію «${res.session.CompanyName}» (${loadedTasks.length} завдань, ${loadedHus.length} HU)`
+                    });
+                    sound.playSuccess();
+                } catch (err) {
+                    setStatusBanner({ type: 'error', text: `Помилка відкриття сесії: ${err.message}` });
+                    sound.playError();
+                } finally {
+                    setIsSyncing(false);
+                }
+            }, []);
+
+            // Початкове завантаження MasterData та сесії
+            useEffect(() => {
+                (async () => {
+                    const cachedMaster = await getCachedMasterData();
+                    if (cachedMaster?.rows?.length) {
+                        setMasterData(cachedMaster.rows);
+                    }
+                    try {
+                        const remoteMaster = await sheetsApi.fetchMasterData();
+                        if (Array.isArray(remoteMaster.data)) {
+                            setMasterData(remoteMaster.data);
+                            await cacheMasterData(remoteMaster.data);
+                        }
+                    } catch (e) {
+                        console.warn('MasterData remote sync skipped:', e.message);
+                    }
+
+                    await refreshSessions();
+
+                    const savedSessionId = localStorage.getItem(APP_CONFIG.storageKeys.activeSessionId);
+                    const cachedSnap = await getCachedSessionSnapshot();
+                    if (cachedSnap?.session && (!savedSessionId || String(cachedSnap.session.SessionId) === String(savedSessionId))) {
+                        setActiveSession(cachedSnap.session);
+                        setTasks(cachedSnap.tasks || []);
+                        setRawTasks(cachedSnap.rawTasks || []);
+                        setHus(cachedSnap.hus || []);
+                    }
+                    if (savedSessionId) {
+                        await loadSessionById(savedSessionId);
+                    } else {
+                        setStatusBanner({ type: 'info', text: 'Готово до роботи. Створіть або оберіть сесію у меню «Сесії та Дані».' });
+                    }
+                })();
+            }, [refreshSessions, loadSessionById]);
+
+            const handleCreateSession = async ({ companyName, shipment }) => {
+                setIsSyncing(true);
+                try {
+                    const now = new Date().toISOString();
+                    const sessionId = `SES-${Date.now()}`;
+                    const sessionObj = {
+                        SessionId: sessionId,
+                        CompanyName: companyName,
+                        Shipment: shipment || '',
+                        Status: 'ACTIVE',
+                        CreatedAt: now,
+                        UpdatedAt: now
+                    };
+                    await sheetsApi.createOrUpdateSession(sessionObj);
+                    setActiveSession(sessionObj);
+                    setTasks([]);
+                    setRawTasks([]);
+                    setHus([]);
+                    localStorage.setItem(APP_CONFIG.storageKeys.activeSessionId, sessionId);
+                    await cacheSessionSnapshot({ session: sessionObj, tasks: [], rawTasks: [], hus: [] });
+                    await refreshSessions();
+                    setStatusBanner({ type: 'success', text: `Створено сесію «${companyName}» (${sessionId}). Тепер можна завантажити Excel-завдання.` });
+                    sound.playSuccess();
+                    return true;
+                } catch (err) {
+                    setStatusBanner({ type: 'error', text: `Помилка створення сесії: ${err.message}` });
+                    sound.playError();
+                    return false;
+                } finally {
+                    setIsSyncing(false);
+                }
+            };
+
+            const readExcelFileRows = (file) => new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    try {
+                        const wb = window.XLSX.read(evt.target.result, { type: 'binary' });
+                        const ws = wb.Sheets[wb.SheetNames[0]];
+                        const rows = window.XLSX.utils.sheet_to_json(ws, { defval: '' });
+                        resolve(rows);
+                    } catch (err) {
+                        reject(err);
+                    }
+                };
+                reader.onerror = () => reject(new Error('Не вдалося прочитати файл'));
+                reader.readAsBinaryString(file);
+            });
+
+            const handleUploadMasterExcel = async (file) => {
+                setIsSyncing(true);
+                try {
+                    const rows = await readExcelFileRows(file);
+                    const normalized = parseMasterExcelRows(rows);
+                    setMasterData(normalized);
+                    await cacheMasterData(normalized);
+                    await sheetsApi.uploadMasterData(normalized);
+                    setStatusBanner({ type: 'success', text: `MasterData оновлено (${normalized.length} рядків) у кеші та Google Sheets.` });
+                    sound.playSuccess();
+                } catch (err) {
+                    setStatusBanner({ type: 'error', text: `Помилка MasterData: ${err.message}` });
+                    sound.playError();
+                } finally {
+                    setIsSyncing(false);
+                }
+            };
+
+            const handleUploadTasksExcel = async (file) => {
+                if (!activeSession) return;
+                setIsSyncing(true);
+                try {
+                    const rows = await readExcelFileRows(file);
+                    const { raw, processedTasks } = parseTasksExcelRows(rows);
+                    await sheetsApi.saveTasks(activeSession.SessionId, processedTasks);
+                    setRawTasks(raw);
+                    setTasks(processedTasks);
+                    await cacheSessionSnapshot({ session: activeSession, tasks: processedTasks, rawTasks: raw, hus });
+                    setStatusBanner({
+                        type: 'success',
+                        text: `Завантажено ${processedTasks.length} позицій завдань у сесію «${activeSession.CompanyName}» (Google Sheets).`
+                    });
+                    sound.playSuccess();
+                } catch (err) {
+                    setStatusBanner({ type: 'error', text: `Помилка завантаження завдань: ${err.message}` });
+                    sound.playError();
+                } finally {
+                    setIsSyncing(false);
+                }
+            };
+
+            const handleToggleDiscrepancy = useCallback(async (reference) => {
+                if (!activeSession) return;
+                const nextTasks = tasks.map(t => t.Reference === reference ? { ...t, discrepancy_fixed: !t.discrepancy_fixed } : t);
+                setTasks(nextTasks);
+                await cacheSessionSnapshot({ session: activeSession, tasks: nextTasks, rawTasks, hus });
+                try {
+                    await sheetsApi.saveTasks(activeSession.SessionId, nextTasks);
+                } catch (err) {
+                    setStatusBanner({ type: 'error', text: `Помилка збереження розбіжності: ${err.message}` });
+                }
+            }, [activeSession, tasks, rawTasks, hus]);
+
+            const handleToggleTaskDetails = useCallback((ref) => {
+                setExpandedTaskRefs(prev => ({ ...prev, [ref]: !prev[ref] }));
+            }, []);
+
+            const totalPlanned = tasks.reduce((s, t) => s + (Number(t.Planned_Qty) || 0), 0);
+            const totalPacked = tasks.reduce((s, t) => s + (Number(t.Packed_Qty) || 0), 0);
+
+            return h(
+                'div',
+                { className: 'min-h-screen flex flex-col p-2.5 gap-2.5 max-w-6xl mx-auto' },
+                // Header
+                h(
+                    'header',
+                    { className: 'bg-white border border-slate-200 rounded-md px-3.5 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2' },
+                    h(
+                        'div',
+                        { className: 'flex items-center gap-2.5 min-w-0' },
+                        h('i', { className: 'fa-solid fa-box-open text-blue-600 text-lg' }),
+                        h('h1', { className: 'font-bold text-base text-slate-800 whitespace-nowrap' }, 'HUPAST • Етап 3'),
+                        activeSession
+                            ? h(
+                                'span',
+                                { className: 'bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-0.5 rounded text-xs font-bold truncate max-w-xs' },
+                                `${activeSession.CompanyName}${activeSession.Shipment ? ` • Ship: ${activeSession.Shipment}` : ''}`
+                            )
+                            : h(
+                                'span',
+                                { className: 'bg-amber-50 text-amber-800 border border-amber-300 px-2.5 py-0.5 rounded text-xs font-semibold' },
+                                'Сесія не обрана'
+                            )
+                    ),
+                    h(
+                        'div',
+                        { className: 'flex items-center gap-2 text-xs' },
+                        h('span', { className: 'bg-slate-100 px-2 py-1 rounded font-mono' }, `План: ${totalPlanned}`),
+                        h('span', { className: 'bg-emerald-50 text-emerald-700 px-2 py-1 rounded font-mono' }, `Факт: ${totalPacked}`),
+                        h('span', { className: 'bg-purple-50 text-purple-700 px-2 py-1 rounded font-mono' }, `SN: ${snRequiredMaterialsSet.size}`),
+                        h(
+                            'button',
+                            {
+                                type: 'button',
+                                onClick: () => {
+                                    refreshSessions();
+                                    setShowDataModal(true);
+                                },
+                                className: 'h-8 bg-sky-600 hover:bg-sky-700 text-white px-3 rounded font-bold inline-flex items-center gap-1.5 shadow-2xs'
+                            },
+                            h('i', { className: 'fa-solid fa-database' }),
+                            'Сесії та Дані'
+                        )
+                    )
+                ),
+
+                // Status bar
+                h(
+                    'div',
+                    {
+                        className: `px-3 py-2 rounded-md border text-xs font-semibold flex items-center justify-between ${
+                            statusBanner.type === 'error'
+                                ? 'bg-red-50 border-red-300 text-red-800'
+                                : statusBanner.type === 'success'
+                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                    : 'bg-blue-50 border-blue-200 text-blue-800'
+                        }`
+                    },
+                    h('span', null, isSyncing ? 'Синхронізація з Google Sheets...' : statusBanner.text),
+                    h('span', { className: 'font-mono text-[11px]' }, `MasterData: ${masterData.length} ряд.`)
+                ),
+
+                // Content area
+                h(
+                    'div',
+                    { className: 'grid grid-cols-12 gap-2.5 flex-1 min-h-[460px]' },
+                    h(
+                        'div',
+                        { className: 'col-span-12 md:col-span-5 flex flex-col min-h-0' },
+                        h(TaskListPanel, {
+                            tasks,
+                            rawTasks,
+                            sortedTasks,
+                            taskFilter,
+                            onTaskFilterChange: setTaskFilter,
+                            taskSort,
+                            onTaskSortChange: setTaskSort,
+                            taskSearchTerm,
+                            onTaskSearchTermChange: setTaskSearchTerm,
+                            snRequiredMaterialsSet,
+                            expandedTaskRefs,
+                            onToggleTaskDetails: handleToggleTaskDetails,
+                            onToggleDiscrepancy: handleToggleDiscrepancy
+                        })
+                    ),
+                    h(
+                        'div',
+                        { className: 'col-span-12 md:col-span-7 bg-white border border-slate-200 rounded-md p-5 flex flex-col items-center justify-center text-center text-slate-400 space-y-2' },
+                        h('i', { className: 'fa-solid fa-boxes-stacked text-4xl opacity-30' }),
+                        h('div', { className: 'font-bold text-slate-600' }, 'Панель сканування та HU буде підключена на Етапі 4'),
+                        h('div', { className: 'text-[11px] max-w-md' }, 'На цьому етапі перевіряємо створення сесій, запис завдань з Excel у Google Таблицю, фільтрацію, пошук та деталі комірок.')
+                    )
+                ),
+
+                h(SessionDataModal, {
+                    isOpen: showDataModal,
+                    onClose: () => setShowDataModal(false),
+                    sessions,
+                    isLoadingSessions,
+                    activeSession,
+                    onRefreshSessions: refreshSessions,
+                    onCreateSession: handleCreateSession,
+                    onSelectSession: async (id) => {
+                        await loadSessionById(id);
+                        setShowDataModal(false);
+                    },
+                    onUploadMasterExcel: handleUploadMasterExcel,
+                    onUploadTasksExcel: handleUploadTasksExcel,
+                    masterCount: masterData.length,
+                    tasksCount: tasks.length,
+                    isSyncing
+                })
+            );
         }
 
-        function setBadge(online, text) {
-            apiBadge.textContent = text;
-            apiBadge.className = online
-                ? 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300'
-                : 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300';
-        }
-
-        // Перевіримо локальний кеш при старті
-        const cached = await getCachedMasterData();
-        if (cached?.rows?.length) {
-            log(`Знайдено кеш MasterData у IndexedDB: ${cached.rows.length} записів.`);
-        } else {
-            log('Локальний кеш MasterData у IndexedDB поки порожній.');
-        }
-
-        document.getElementById('btnPing').addEventListener('click', async () => {
-            log(`Запит до: ${APP_CONFIG.sheetsApiUrl}?action=ping`);
-            try {
-                const res = await sheetsApi.ping();
-                setBadge(true, 'Google Sheets Online');
-                log(`Успіх: ${res.message} (${res.timestamp})`);
-                sound.playSuccess();
-            } catch (err) {
-                setBadge(false, 'Помилка API');
-                log(`Помилка Ping: ${err.message}`, true);
-                sound.playError();
-            }
-        });
-
-        document.getElementById('btnLoadMaster').addEventListener('click', async () => {
-            log('Отримання MasterData з аркуша MasterData...');
-            try {
-                const res = await sheetsApi.fetchMasterData();
-                const rows = res.data || [];
-                await cacheMasterData(rows);
-                const lookup = buildMasterLookup(rows);
-                setBadge(true, `MasterData: ${rows.length} ряд.`);
-                log(`Завантажено та закешовано ${rows.length} записів (унікальних Ref: ${lookup.byRef.size}, EAN: ${lookup.byEan.size}).`);
-                sound.playSuccess();
-            } catch (err) {
-                setBadge(false, 'Помилка MasterData');
-                log(`Помилка завантаження MasterData: ${err.message}`, true);
-                sound.playError();
-            }
-        });
-
-        document.getElementById('btnTestSound').addEventListener('click', () => {
-            sound.playSaveHu();
-            log('Відтворено звуковий сигнал SaveHU.');
-        });
+        ReactDOM.createRoot(document.getElementById('root')).render(h(App));
     </script>
 </body>
 </html>
