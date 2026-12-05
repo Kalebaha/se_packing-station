@@ -141,7 +141,9 @@ export const TaskListPanel = React.memo(function TaskListPanel({
                         const isSnItem = t.requiresSn || snRequiredMaterialsSet.has(t.Reference);
                         const isExpanded = !!expandedTaskRefs[t.Reference];
                         const details = isExpanded ? rawDetailsByRef.get(t.Reference) : null;
-                        const isDone = t.Packed_Qty >= t.Planned_Qty;
+                        const isDone = (Number(t.Packed_Qty) || 0) >= (Number(t.Planned_Qty) || 0);
+                        const deliveryStr = String(t.Delivery_No ?? '').trim();
+                        const toStr = String(t.TO_No ?? '').trim();
 
                         return h(
                             'li',
@@ -185,11 +187,11 @@ export const TaskListPanel = React.memo(function TaskListPanel({
                                             h('i', { className: `fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-circle-info'}` })
                                         )
                                     ),
-                                    (t.Delivery_No || t.TO_No) && h(
+                                    (deliveryStr || toStr) && h(
                                         'div',
                                         { className: 'text-[10px] text-slate-500 flex flex-wrap gap-x-2' },
-                                        t.Delivery_No && h('span', null, 'Del: ', h('span', { className: 'font-mono font-semibold' }, t.Delivery_No)),
-                                        t.TO_No && h('span', null, 'TO: ', h('span', { className: 'font-mono font-semibold' }, t.TO_No.split(',').map(s => formatToNumber(s)).join(', ')))
+                                        deliveryStr && h('span', null, 'Del: ', h('span', { className: 'font-mono font-semibold' }, deliveryStr)),
+                                        toStr && h('span', null, 'TO: ', h('span', { className: 'font-mono font-semibold' }, toStr.split(',').map(s => formatToNumber(s)).join(', ')))
                                     )
                                 ),
                                 h(
@@ -201,10 +203,10 @@ export const TaskListPanel = React.memo(function TaskListPanel({
                                         `${t.Packed_Qty} / ${t.Planned_Qty} `,
                                         t.BUn && h('span', { className: 'text-[11px] font-normal text-slate-500' }, t.BUn)
                                     ),
-                                    t.Packed_Qty < t.Planned_Qty && h(
+                                    (Number(t.Packed_Qty) || 0) < (Number(t.Planned_Qty) || 0) && h(
                                         'div',
                                         { className: 'text-[10px] text-amber-600 font-bold' },
-                                        `Залишилось: ${t.Planned_Qty - t.Packed_Qty} ${t.BUn || ''}`
+                                        `Залишилось: ${(Number(t.Planned_Qty) || 0) - (Number(t.Packed_Qty) || 0)} ${t.BUn || ''}`
                                     )
                                 )
                             ),
@@ -242,7 +244,7 @@ export const TaskListPanel = React.memo(function TaskListPanel({
                                         : h('div', { className: 'text-[10px] text-slate-400 italic' }, 'Дані про комірки відсутні')
                                 )
                             ),
-                            t.Packed_Qty < t.Planned_Qty && h(
+                            (Number(t.Packed_Qty) || 0) < (Number(t.Planned_Qty) || 0) && h(
                                 'div',
                                 { className: 'flex justify-end mt-1 border-t border-slate-200/50 pt-1' },
                                 h(
