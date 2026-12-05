@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Пакувальна Станція — Етап 3 (Сесії та Завантаження)</title>
+    <title>Пакувальна Станція — Етап 4 (Сканування, HU та Синхронізація)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
@@ -28,12 +28,23 @@
     <div id="root"></div>
 
     <script type="module">
-        import { APP_CONFIG } from './js/config.js';
+        import { APP_CONFIG, HU_TYPE_MAP } from './js/config.js';
         import { sheetsApi, cacheMasterData, getCachedMasterData, cacheSessionSnapshot, getCachedSessionSnapshot } from './js/api.js';
-        import { buildMasterLookup, parseMasterExcelRows, parseTasksExcelRows, rebuildRawTasksFromSavedTasks } from './js/utils.js';
+        import {
+            buildMasterLookup,
+            parseMasterExcelRows,
+            parseTasksExcelRows,
+            rebuildRawTasksFromSavedTasks,
+            findMasterItemByCode,
+            resolveItemUnitWeightKg,
+            calculateHuWeight,
+            calculateVolumeSummary
+        } from './js/utils.js';
         import { sound } from './js/sound.js';
         import { TaskListPanel } from './js/components/TaskListPanel.js';
         import { SessionDataModal } from './js/components/SessionDataModal.js';
+        import { PackingWorkspace } from './js/components/PackingWorkspace.js';
+        import { SerialNumberModal } from './js/components/SerialNumberModal.js';
 
         const h = React.createElement;
 
@@ -48,13 +59,30 @@
             const [tasks, setTasks] = React.useState([]);
             const [rawTasks, setRawTasks] = React.useState([]);
             const [hus, setHus] = React.useState([]);
+            const [selectedHuId, setSelectedHuId] = React.useState('');
 
+            // Форма створення HU
+            const [huTypeInput, setHuTypeInput] = React.useState('S02');
+            const [huLengthInput, setHuLengthInput] = React.useState('400');
+            const [huWidthInput, setHuWidthInput] = React.useState('300');
+            const [huHeightInput, setHuHeightInput] = React.useState('150');
+            const [huBaseWeightInput, setHuBaseWeightInput] = React.useState('1');
+            const [huParentInput, setHuParentInput] = React.useState('');
+
+            // Сканування
+            const [scanInput, setScanInput] = React.useState('');
+            const [scanQtyInput, setScanQtyInput] = React.useState('1');
+            const [autoEnterScan, setAutoEnterScan] = React.useState(true);
+            const [snModal, setSnModal] = React.useState(null);
+
+            // Фільтри завдань
             const [taskFilter, setTaskFilter] = React.useState('all');
             const [taskSort, setTaskSort] = React.useState('default');
             const [taskSearchTerm, setTaskSearchTerm] = React.useState('');
             const [expandedTaskRefs, setExpandedTaskRefs] = React.useState({});
             const [statusBanner, setStatusBanner] = React.useState({ type: 'info', text: 'Ініціалізація...' });
 
+            const scanInputRef = React.useRef(null);
             const masterLookup = React.useMemo(() => buildMasterLookup(masterData), [masterData]);
 
             const snRequiredMaterialsSet = React.useMemo(() => {
@@ -70,8 +98,8 @@
 
             const sortedTasks = React.useMemo(() => {
                 let res = [...tasks];
-                if (taskFilter === 'remaining') res = res.filter(t => t.Packed_Qty < t.Planned_Qty && !t.discrepancy_fixed);
-                else if (taskFilter === 'packed') res = res.filter(t => t.Packed_Qty >= t.Planned_Qty);
+                if (taskFilter === 'remaining') res = res.filter(t => (Number(t.Packed_Qty) || 0) < (Number(t.Planned_Qty) || 0) && !t.discrepancy_fixed);
+                else if (taskFilter === 'packed') res = res.filter(t => (Number(t.Packed_Qty) || 0) >= (Number(t.Planned_Qty) || 0));
                 else if (taskFilter === 'discrepancy') res = res.filter(t => t.discrepancy_fixed);
                 else if (taskFilter === 'sn') res = res.filter(t => t.requiresSn || snRequiredMaterialsSet.has(t.Reference));
 
@@ -88,10 +116,277 @@
                     });
                 }
 
-                if (taskSort === 'qty-desc') res.sort((a, b) => b.Planned_Qty - a.Planned_Qty);
-                else if (taskSort === 'qty-asc') res.sort((a, b) => a.Planned_Qty - b.Planned_Qty);
+                if (taskSort === 'qty-desc') res.sort((a, b) => (Number(b.Planned_Qty) || 0) - (Number(a.Planned_Qty) || 0));
+                else if (taskSort === 'qty-asc') res.sort((a, b) => (Number(a.Planned_Qty) || 0) - (Number(b.Planned_Qty) || 0));
                 return res;
             }, [tasks, taskFilter, taskSort, taskSearchTerm, snRequiredMaterialsSet, masterLookup]);
+
+            // Синхронізація параметрів при зміні типу тари
+            const handleHuTypeChange = (typeId) => {
+                setHuTypeInput(typeId);
+                const def = HU_TYPE_MAP.get(typeId);
+                if (def) {
+                    setHuLengthInput(def.l !== '' ? String(def.l) : '');
+                    setHuWidthInput(def.w !== '' ? String(def.w) : '');
+                    setHuHeightInput(def.h !== '' ? String(def.h) : '');
+                    setHuBaseWeightInput(def.baseWeight !== undefined ? String(def.baseWeight) : '0');
+                }
+            };
+
+            const persistAndSync = React.useCallback(async (nextHus, nextTasks, logEntry = null, bannerText = null) => {
+                setHus(nextHus);
+                setTasks(nextTasks);
+                if (activeSession) {
+                    await cacheSessionSnapshot({
+                        session: activeSession,
+                        tasks: nextTasks,
+                        rawTasks,
+                        hus: nextHus
+                    });
+                    setIsSyncing(true);
+                    try {
+                        await sheetsApi.syncState(activeSession.SessionId, {
+                            hus: nextHus,
+                            tasks: nextTasks,
+                            logEntry
+                        });
+                        if (bannerText) {
+                            setStatusBanner({ type: 'success', text: `${bannerText} (збережено в Google Sheets)` });
+                        }
+                    } catch (err) {
+                        setStatusBanner({ type: 'error', text: `Помилка синхронізації з Google Sheets: ${err.message}` });
+                        sound.playError();
+                    } finally {
+                        setIsSyncing(false);
+                    }
+                } else if (bannerText) {
+                    setStatusBanner({ type: 'info', text: bannerText });
+                }
+            }, [activeSession, rawTasks]);
+
+            const recalculatePackedQtyFromHus = React.useCallback((currentHus, currentTasks) => {
+                const qtyMap = new Map();
+                currentHus.forEach(u => {
+                    (u.items || []).forEach(it => {
+                        const ref = String(it.reference || '').trim().toUpperCase();
+                        qtyMap.set(ref, (qtyMap.get(ref) || 0) + (Number(it.qty) || 0));
+                    });
+                });
+                return currentTasks.map(t => {
+                    const ref = String(t.Reference || '').trim().toUpperCase();
+                    return {
+                        ...t,
+                        Packed_Qty: qtyMap.get(ref) || 0
+                    };
+                });
+            }, []);
+
+            const handleCreateHu = React.useCallback(async () => {
+                if (!activeSession) return;
+                const prefix = huTypeInput.startsWith('P') || huTypeInput === 'B12' ? 'PAL' : 'BOX';
+                const num = String(hus.length + 1).padStart(3, '0');
+                const shortSes = String(activeSession.SessionId).slice(-4);
+                const newId = `${prefix}-${shortSes}-${num}-${Math.floor(10 + Math.random() * 89)}`;
+
+                const newHu = {
+                    id: newId,
+                    type: huTypeInput,
+                    parentId: huParentInput || null,
+                    length: huLengthInput !== '' ? Number(huLengthInput) : '',
+                    width: huWidthInput !== '' ? Number(huWidthInput) : '',
+                    height: huHeightInput !== '' ? Number(huHeightInput) : '',
+                    baseWeight: huBaseWeightInput !== '' ? Number(huBaseWeightInput) : 0,
+                    manualWeight: null,
+                    items: []
+                };
+
+                const nextHus = [...hus, newHu];
+                setSelectedHuId(newId);
+                sound.playSaveHu();
+                await persistAndSync(
+                    nextHus,
+                    tasks,
+                    { action: 'CREATE_HU', huId: newId, reference: huTypeInput, qty: 0 },
+                    `Створено ${newId} (${huTypeInput})`
+                );
+                setTimeout(() => scanInputRef.current?.focus(), 40);
+            }, [activeSession, huTypeInput, huParentInput, huLengthInput, huWidthInput, huHeightInput, huBaseWeightInput, hus, tasks, persistAndSync]);
+
+            // Гаряча клавіша F8
+            React.useEffect(() => {
+                const onKeyDown = (e) => {
+                    if (e.key === 'F8') {
+                        e.preventDefault();
+                        if (activeSession) handleCreateHu();
+                    }
+                };
+                window.addEventListener('keydown', onKeyDown);
+                return () => window.removeEventListener('keydown', onKeyDown);
+            }, [activeSession, handleCreateHu]);
+
+            const commitScanToHu = React.useCallback(async ({ reference, description, uom, qty, serials = [] }) => {
+                const targetHuIdx = hus.findIndex(u => String(u.id) === String(selectedHuId));
+                if (targetHuIdx === -1) return;
+
+                const nextHus = hus.map((u, idx) => {
+                    if (idx !== targetHuIdx) return u;
+                    const items = [...(u.items || [])];
+                    const existingIdx = serials.length === 0
+                        ? items.findIndex(it => String(it.reference).toUpperCase() === String(reference).toUpperCase() && (!it.serials || it.serials.length === 0))
+                        : -1;
+
+                    if (existingIdx !== -1) {
+                        items[existingIdx] = {
+                            ...items[existingIdx],
+                            qty: (Number(items[existingIdx].qty) || 0) + qty
+                        };
+                    } else {
+                        items.push({
+                            reference,
+                            description: description || '',
+                            uom: uom || '',
+                            qty,
+                            serials
+                        });
+                    }
+                    return { ...u, items };
+                });
+
+                const nextTasks = recalculatePackedQtyFromHus(nextHus, tasks);
+                setScanInput('');
+                setScanQtyInput('1');
+                sound.playSuccess();
+
+                await persistAndSync(
+                    nextHus,
+                    nextTasks,
+                    { action: 'PACK_ITEM', huId: selectedHuId, reference, qty },
+                    `Запаковано ${qty} ${uom || 'шт'} [${reference}] у ${selectedHuId}`
+                );
+                setTimeout(() => scanInputRef.current?.focus(), 30);
+            }, [hus, selectedHuId, tasks, recalculatePackedQtyFromHus, persistAndSync]);
+
+            const handleProcessScan = React.useCallback(async (rawCode, rawQty) => {
+                const code = String(rawCode || '').trim();
+                if (!code || !selectedHuId) return;
+
+                const qty = parseFloat(String(rawQty ?? '1').replace(',', '.'));
+                if (isNaN(qty) || qty <= 0) {
+                    setStatusBanner({ type: 'error', text: 'Некоректна кількість для сканування.' });
+                    sound.playError();
+                    return;
+                }
+
+                const found = findMasterItemByCode(code, masterLookup);
+                const resolvedRef = found?.item?.Reference ? String(found.item.Reference).trim() : code.toUpperCase();
+                const taskItem = tasks.find(t => String(t.Reference).trim().toUpperCase() === resolvedRef.toUpperCase());
+
+                if (!taskItem && !found) {
+                    setStatusBanner({ type: 'error', text: `Код «${code}» не знайдено ні в завданнях, ні в MasterData.` });
+                    sound.playError();
+                    return;
+                }
+
+                const planned = Number(taskItem?.Planned_Qty) || 0;
+                const packed = Number(taskItem?.Packed_Qty) || 0;
+                if (taskItem && planned > 0 && packed + qty > planned) {
+                    setStatusBanner({
+                        type: 'error',
+                        text: `Перевищення плану для ${resolvedRef}: вже запаковано ${packed} з ${planned} (спроба додати +${qty}).`
+                    });
+                    sound.playError();
+                    return;
+                }
+
+                const uom = found?.item?.UoM || taskItem?.BUn || '';
+                const description = found?.item?.Description || '';
+                const unitWeight = resolveItemUnitWeightKg(resolvedRef, uom, masterLookup);
+
+                if (!unitWeight || unitWeight <= 0) {
+                    sound.playWarning();
+                    setStatusBanner({
+                        type: 'error',
+                        text: `Увага: для ${resolvedRef} відсутня або дорівнює 0 вага в MasterData! Перевірте вагу HU вручну.`
+                    });
+                }
+
+                const requiresSn = !!(taskItem?.requiresSn || snRequiredMaterialsSet.has(resolvedRef));
+                if (requiresSn) {
+                    sound.playSnAlert();
+                    setSnModal({
+                        reference: resolvedRef,
+                        description,
+                        uom,
+                        qty: Math.round(qty),
+                        huId: selectedHuId
+                    });
+                    return;
+                }
+
+                await commitScanToHu({ reference: resolvedRef, description, uom, qty, serials: [] });
+            }, [selectedHuId, masterLookup, tasks, snRequiredMaterialsSet, commitScanToHu]);
+
+            const handleUpdateHuParent = async (huId, newParentId) => {
+                if (String(huId) === String(newParentId)) return;
+                const nextHus = hus.map(u => String(u.id) === String(huId) ? { ...u, parentId: newParentId } : u);
+                sound.playSaveHu();
+                await persistAndSync(
+                    nextHus,
+                    tasks,
+                    { action: 'SET_PARENT', huId, reference: newParentId || 'ROOT', qty: 0 },
+                    newParentId ? `HU ${huId} вкладено в ${newParentId}` : `HU ${huId} винесено на верхній рівень`
+                );
+            };
+
+            const handleUpdateHuManualWeight = async (huId, weightVal) => {
+                const nextHus = hus.map(u => String(u.id) === String(huId) ? { ...u, manualWeight: weightVal } : u);
+                sound.playSaveHu();
+                await persistAndSync(
+                    nextHus,
+                    tasks,
+                    { action: 'SET_WEIGHT', huId, reference: 'MANUAL_KG', qty: weightVal ?? 0 },
+                    weightVal !== null ? `Встановлено ручну вагу ${weightVal} кг для ${huId}` : `Повернено авторозрахунок ваги для ${huId}`
+                );
+            };
+
+            const handleRemoveItemFromHu = async (huId, itemIndex) => {
+                const targetHu = hus.find(u => String(u.id) === String(huId));
+                const removedItem = targetHu?.items?.[itemIndex];
+                const nextHus = hus.map(u => {
+                    if (String(u.id) !== String(huId)) return u;
+                    const nextItems = (u.items || []).filter((_, idx) => idx !== itemIndex);
+                    return { ...u, items: nextItems };
+                });
+                const nextTasks = recalculatePackedQtyFromHus(nextHus, tasks);
+                sound.playWarning();
+                await persistAndSync(
+                    nextHus,
+                    nextTasks,
+                    { action: 'REMOVE_ITEM', huId, reference: removedItem?.reference || '', qty: -(Number(removedItem?.qty) || 0) },
+                    `Видалено позицію ${removedItem?.reference || ''} з ${huId}`
+                );
+            };
+
+            const handleDeleteHu = async (huId) => {
+                const hasChildren = hus.some(u => String(u.parentId || '') === String(huId));
+                if (hasChildren) {
+                    setStatusBanner({ type: 'error', text: `Неможливо видалити ${huId}: у ньому є вкладені HU.` });
+                    sound.playError();
+                    return;
+                }
+                const nextHus = hus.filter(u => String(u.id) !== String(huId));
+                const nextTasks = recalculatePackedQtyFromHus(nextHus, tasks);
+                if (String(selectedHuId) === String(huId)) {
+                    setSelectedHuId(nextHus[0]?.id || '');
+                }
+                sound.playWarning();
+                await persistAndSync(
+                    nextHus,
+                    nextTasks,
+                    { action: 'DELETE_HU', huId, reference: '', qty: 0 },
+                    `Видалено ${huId}`
+                );
+            };
 
             const refreshSessions = React.useCallback(async () => {
                 setIsLoadingSessions(true);
@@ -117,6 +412,7 @@
                     setTasks(loadedTasks);
                     setRawTasks(rebuiltRaw);
                     setHus(loadedHus);
+                    setSelectedHuId(loadedHus[0]?.id || '');
 
                     localStorage.setItem(APP_CONFIG.storageKeys.activeSessionId, String(sessionId));
                     await cacheSessionSnapshot({
@@ -166,6 +462,7 @@
                         setTasks(cachedSnap.tasks || []);
                         setRawTasks(cachedSnap.rawTasks || []);
                         setHus(cachedSnap.hus || []);
+                        setSelectedHuId((cachedSnap.hus || [])[0]?.id || '');
                     }
                     if (active && savedSessionId) {
                         await loadSessionById(savedSessionId);
@@ -194,6 +491,7 @@
                     setTasks([]);
                     setRawTasks([]);
                     setHus([]);
+                    setSelectedHuId('');
                     localStorage.setItem(APP_CONFIG.storageKeys.activeSessionId, sessionId);
                     await cacheSessionSnapshot({ session: sessionObj, tasks: [], rawTasks: [], hus: [] });
                     await refreshSessions();
@@ -249,13 +547,14 @@
                 try {
                     const rows = await readExcelFileRows(file);
                     const { raw, processedTasks } = parseTasksExcelRows(rows);
-                    await sheetsApi.saveTasks(activeSession.SessionId, processedTasks);
+                    const mergedTasks = recalculatePackedQtyFromHus(hus, processedTasks);
+                    await sheetsApi.saveTasks(activeSession.SessionId, mergedTasks);
                     setRawTasks(raw);
-                    setTasks(processedTasks);
-                    await cacheSessionSnapshot({ session: activeSession, tasks: processedTasks, rawTasks: raw, hus });
+                    setTasks(mergedTasks);
+                    await cacheSessionSnapshot({ session: activeSession, tasks: mergedTasks, rawTasks: raw, hus });
                     setStatusBanner({
                         type: 'success',
-                        text: `Завантажено ${processedTasks.length} позицій завдань у сесію «${activeSession.CompanyName}» (Google Sheets).`
+                        text: `Завантажено ${mergedTasks.length} позицій завдань у сесію «${activeSession.CompanyName}» (Google Sheets).`
                     });
                     sound.playSuccess();
                 } catch (err) {
@@ -284,10 +583,19 @@
 
             const totalPlanned = tasks.reduce((s, t) => s + (Number(t.Planned_Qty) || 0), 0);
             const totalPacked = tasks.reduce((s, t) => s + (Number(t.Packed_Qty) || 0), 0);
+            const totalRemaining = Math.max(0, totalPlanned - totalPacked);
+
+            const totalGrossWeightKg = React.useMemo(() => {
+                const topLevel = hus.filter(u => !u.parentId);
+                return topLevel.reduce((sum, u) => sum + calculateHuWeight(u, hus, masterLookup).totalWeight, 0);
+            }, [hus, masterLookup]);
+
+            const volumeSummary = React.useMemo(() => calculateVolumeSummary(hus), [hus]);
 
             return h(
                 'div',
-                { className: 'min-h-screen flex flex-col p-2.5 gap-2.5 max-w-6xl mx-auto' },
+                { className: 'min-h-screen flex flex-col p-2.5 gap-2.5 max-w-7xl mx-auto' },
+                // Header
                 h(
                     'header',
                     { className: 'bg-white border border-slate-200 rounded-md px-3.5 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2' },
@@ -295,7 +603,7 @@
                         'div',
                         { className: 'flex items-center gap-2.5 min-w-0' },
                         h('i', { className: 'fa-solid fa-box-open text-blue-600 text-lg' }),
-                        h('h1', { className: 'font-bold text-base text-slate-800 whitespace-nowrap' }, 'HUPAST • Етап 3'),
+                        h('h1', { className: 'font-bold text-base text-slate-800 whitespace-nowrap' }, 'HUPAST • Етап 4'),
                         activeSession
                             ? h(
                                 'span',
@@ -310,10 +618,12 @@
                     ),
                     h(
                         'div',
-                        { className: 'flex items-center gap-2 text-xs' },
+                        { className: 'flex items-center gap-1.5 flex-wrap text-xs' },
                         h('span', { className: 'bg-slate-100 px-2 py-1 rounded font-mono' }, `План: ${totalPlanned}`),
                         h('span', { className: 'bg-emerald-50 text-emerald-700 px-2 py-1 rounded font-mono' }, `Факт: ${totalPacked}`),
-                        h('span', { className: 'bg-purple-50 text-purple-700 px-2 py-1 rounded font-mono' }, `SN: ${snRequiredMaterialsSet.size}`),
+                        h('span', { className: 'bg-amber-50 text-amber-800 px-2 py-1 rounded font-mono' }, `Залишок: ${totalRemaining}`),
+                        h('span', { className: 'bg-sky-50 text-sky-800 px-2 py-1 rounded font-mono' }, `Вага: ${totalGrossWeightKg.toFixed(2)} кг`),
+                        h('span', { className: 'bg-violet-50 text-violet-800 px-2 py-1 rounded font-mono', title: 'Площа / Обʼєм' }, `Обʼєм: ${volumeSummary.totalVolumeM3.toFixed(2)} м³`),
                         h(
                             'button',
                             {
@@ -329,10 +639,12 @@
                         )
                     )
                 ),
+
+                // Status bar
                 h(
                     'div',
                     {
-                        className: `px-3 py-2 rounded-md border text-xs font-semibold flex items-center justify-between ${
+                        className: `px-3 py-2 rounded-md border text-xs font-semibold flex items-center justify-between gap-2 ${
                             statusBanner.type === 'error'
                                 ? 'bg-red-50 border-red-300 text-red-800'
                                 : statusBanner.type === 'success'
@@ -341,11 +653,13 @@
                         }`
                     },
                     h('span', null, isSyncing ? 'Синхронізація з Google Sheets...' : statusBanner.text),
-                    h('span', { className: 'font-mono text-[11px]' }, `MasterData: ${masterData.length} ряд.`)
+                    h('span', { className: 'font-mono text-[11px] shrink-0' }, `HU: ${hus.length} • Master: ${masterData.length}`)
                 ),
+
+                // Main workspace
                 h(
                     'div',
-                    { className: 'grid grid-cols-12 gap-2.5 flex-1 min-h-[460px]' },
+                    { className: 'grid grid-cols-12 gap-2.5 flex-1 min-h-[520px]' },
                     h(
                         'div',
                         { className: 'col-span-12 md:col-span-5 flex flex-col min-h-0' },
@@ -367,12 +681,44 @@
                     ),
                     h(
                         'div',
-                        { className: 'col-span-12 md:col-span-7 bg-white border border-slate-200 rounded-md p-5 flex flex-col items-center justify-center text-center text-slate-400 space-y-2' },
-                        h('i', { className: 'fa-solid fa-boxes-stacked text-4xl opacity-30' }),
-                        h('div', { className: 'font-bold text-slate-600' }, 'Панель сканування та HU буде підключена на Етапі 4'),
-                        h('div', { className: 'text-[11px] max-w-md' }, 'На цьому етапі перевіряємо створення сесій, запис завдань з Excel у Google Таблицю, фільтрацію, пошук та деталі комірок.')
+                        { className: 'col-span-12 md:col-span-7 flex flex-col min-h-0' },
+                        h(PackingWorkspace, {
+                            activeSession,
+                            hus,
+                            allHus: hus,
+                            selectedHuId,
+                            onSelectHuId: setSelectedHuId,
+                            huTypeInput,
+                            onHuTypeInputChange: handleHuTypeChange,
+                            huLengthInput,
+                            onHuLengthInputChange: setHuLengthInput,
+                            huWidthInput,
+                            onHuWidthInputChange: setHuWidthInput,
+                            huHeightInput,
+                            onHuHeightInputChange: setHuHeightInput,
+                            huBaseWeightInput,
+                            onHuBaseWeightInputChange: setHuBaseWeightInput,
+                            huParentInput,
+                            onHuParentInputChange: setHuParentInput,
+                            onCreateHu: handleCreateHu,
+                            onUpdateHuParent: handleUpdateHuParent,
+                            onUpdateHuManualWeight: handleUpdateHuManualWeight,
+                            onDeleteHu: handleDeleteHu,
+                            onRemoveItemFromHu: handleRemoveItemFromHu,
+                            scanInput,
+                            onScanInputChange: setScanInput,
+                            scanInputRef,
+                            scanQtyInput,
+                            onScanQtyInputChange: setScanQtyInput,
+                            autoEnterScan,
+                            onAutoEnterScanChange: setAutoEnterScan,
+                            onProcessScan: handleProcessScan,
+                            masterLookup,
+                            disabled: isSyncing
+                        })
                     )
                 ),
+
                 h(SessionDataModal, {
                     isOpen: showDataModal,
                     onClose: () => setShowDataModal(false),
@@ -390,6 +736,26 @@
                     masterCount: masterData.length,
                     tasksCount: tasks.length,
                     isSyncing
+                }),
+
+                h(SerialNumberModal, {
+                    modal: snModal,
+                    onClose: () => {
+                        setSnModal(null);
+                        setTimeout(() => scanInputRef.current?.focus(), 30);
+                    },
+                    onConfirm: async (serials) => {
+                        if (!snModal) return;
+                        const payload = {
+                            reference: snModal.reference,
+                            description: snModal.description,
+                            uom: snModal.uom,
+                            qty: serials.length,
+                            serials
+                        };
+                        setSnModal(null);
+                        await commitScanToHu(payload);
+                    }
                 })
             );
         }
