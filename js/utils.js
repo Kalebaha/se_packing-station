@@ -1,4 +1,4 @@
-import { HU_TYPE_MAP } from './config.js';
+import { HU_TYPE_MAP, VOLUME_HU_TYPE_ORDER } from './config.js';
 
 export function formatToNumber(val) {
     const str = String(val ?? '').trim();
@@ -19,6 +19,107 @@ export function getHuBaseWeight(hu) {
     }
     const typeDef = HU_TYPE_MAP.get(hu.type);
     return typeDef && typeDef.baseWeight !== undefined ? Number(typeDef.baseWeight) : 0;
+}
+
+export function findMasterItemByCode(code, masterLookup) {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean || !masterLookup) return null;
+
+    if (masterLookup.byEan?.has(clean)) {
+        return { item: masterLookup.byEan.get(clean), matchedBy: 'EAN' };
+    }
+    if (masterLookup.byRef?.has(clean)) {
+        return { item: masterLookup.byRef.get(clean), matchedBy: 'REF' };
+    }
+
+    // Пошук без провідних нулів (наприклад, 000000123456)
+    const stripped = clean.replace(/^0+/, '');
+    if (stripped) {
+        if (masterLookup.byEan?.has(stripped)) {
+            return { item: masterLookup.byEan.get(stripped), matchedBy: 'EAN' };
+        }
+        if (masterLookup.byRef?.has(stripped)) {
+            return { item: masterLookup.byRef.get(stripped), matchedBy: 'REF' };
+        }
+    }
+
+    return null;
+}
+
+export function resolveItemUnitWeightKg(reference, uom, masterLookup) {
+    const ref = String(reference || '').trim().toUpperCase();
+    const unit = String(uom || '').trim().toUpperCase();
+    if (!ref || !masterLookup?.weightMap) return 0;
+
+    if (unit && masterLookup.weightMap.has(`${ref}|${unit}`)) {
+        return Number(masterLookup.weightMap.get(`${ref}|${unit}`)) || 0;
+    }
+    if (masterLookup.weightMap.has(ref)) {
+        return Number(masterLookup.weightMap.get(ref)) || 0;
+    }
+    return 0;
+}
+
+export function calculateHuWeight(hu, allHus, masterLookup) {
+    if (!hu) return { itemsWeight: 0, childrenWeight: 0, tareWeight: 0, totalWeight: 0, isManual: false };
+
+    const itemsWeight = (hu.items || []).reduce((sum, it) => {
+        const qty = Number(it.qty) || 0;
+        const unitKg = resolveItemUnitWeightKg(it.reference, it.uom, masterLookup);
+        return sum + qty * unitKg;
+    }, 0);
+
+    const children = (allHus || []).filter(c => String(c.parentId || '') === String(hu.id));
+    const childrenWeight = children.reduce((sum, ch) => {
+        const calc = calculateHuWeight(ch, allHus, masterLookup);
+        return sum + calc.totalWeight;
+    }, 0);
+
+    const tareWeight = getHuBaseWeight(hu);
+    const calculatedTotal = itemsWeight + childrenWeight + tareWeight;
+
+    const hasManual = hu.manualWeight !== null && hu.manualWeight !== undefined && hu.manualWeight !== '' && !isNaN(Number(hu.manualWeight));
+    const totalWeight = hasManual ? Number(hu.manualWeight) : calculatedTotal;
+
+    return {
+        itemsWeight,
+        childrenWeight,
+        tareWeight,
+        calculatedTotal,
+        totalWeight,
+        isManual: hasManual
+    };
+}
+
+export function calculateVolumeSummary(hus = []) {
+    const counts = {};
+    VOLUME_HU_TYPE_ORDER.forEach(t => { counts[t] = 0; });
+
+    let totalAreaM2 = 0;
+    let totalVolumeM3 = 0;
+
+    hus.forEach(hu => {
+        const typeId = String(hu.type || '').toUpperCase();
+        if (counts[typeId] !== undefined) {
+            counts[typeId] += 1;
+        }
+        const lMm = parseFloat(hu.length);
+        const wMm = parseFloat(hu.width);
+        const hMm = parseFloat(hu.height);
+
+        if (!isNaN(lMm) && !isNaN(wMm) && lMm > 0 && wMm > 0) {
+            totalAreaM2 += (lMm / 1000) * (wMm / 1000);
+            if (!isNaN(hMm) && hMm > 0) {
+                totalVolumeM3 += (lMm / 1000) * (wMm / 1000) * (hMm / 1000);
+            }
+        }
+    });
+
+    return {
+        counts,
+        totalAreaM2,
+        totalVolumeM3
+    };
 }
 
 export function buildMasterLookup(masterData = []) {
