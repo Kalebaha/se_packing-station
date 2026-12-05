@@ -1,5 +1,4 @@
 const h = React.createElement;
-const { useState } = React;
 
 export function SessionDataModal({
     isOpen,
@@ -16,9 +15,9 @@ export function SessionDataModal({
     tasksCount,
     isSyncing
 }) {
-    const [tab, setTab] = useState('sessions'); // 'sessions' | 'upload'
-    const [newCompany, setNewCompany] = useState('');
-    const [newShipment, setNewShipment] = useState('');
+    const [tab, setTab] = React.useState('sessions');
+    const [newCompany, setNewCompany] = React.useState('');
+    const [newShipment, setNewShipment] = React.useState('');
 
     if (!isOpen) return null;
 
@@ -47,7 +46,6 @@ export function SessionDataModal({
                 className: 'bg-white rounded-lg shadow-xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col max-h-[88vh]',
                 onClick: e => e.stopPropagation()
             },
-            // Header
             h(
                 'div',
                 { className: 'bg-sky-700 text-white px-4 py-3 flex items-center justify-between shrink-0' },
@@ -79,8 +77,6 @@ export function SessionDataModal({
                     h('i', { className: 'fa-solid fa-xmark' })
                 )
             ),
-
-            // Tabs
             h(
                 'div',
                 { className: 'flex border-b bg-slate-100 px-4 pt-2 gap-2 shrink-0' },
@@ -113,8 +109,6 @@ export function SessionDataModal({
                     'Завантаження Excel (Master / Tasks)'
                 )
             ),
-
-            // Body
             h(
                 'div',
                 { className: 'p-4 overflow-y-auto flex-1 bg-slate-50/70 space-y-4' },
@@ -122,7 +116,6 @@ export function SessionDataModal({
                     ? h(
                         React.Fragment,
                         null,
-                        // Форма створення нової сесії
                         h(
                             'form',
                             { onSubmit: handleCreate, className: 'bg-white border border-slate-200 rounded-md p-3 space-y-2.5 shadow-2xs' },
@@ -171,8 +164,6 @@ export function SessionDataModal({
                                 )
                             )
                         ),
-
-                        // Список існуючих сесій
                         h(
                             'div',
                             { className: 'bg-white border border-slate-200 rounded-md p-3 space-y-2 shadow-2xs' },
@@ -198,7 +189,7 @@ export function SessionDataModal({
                                     'div',
                                     { className: 'divide-y divide-slate-100 max-h-56 overflow-y-auto' },
                                     sessions.map(s => {
-                                        const isCurrent = activeSession && String(activeSession.SessionId) === String(s.SessionId);
+                                        const isCurrent = !!(activeSession && String(activeSession.SessionId) === String(s.SessionId));
                                         return h(
                                             'div',
                                             {
@@ -291,8 +282,6 @@ export function SessionDataModal({
                         )
                     )
             ),
-
-            // Footer
             h(
                 'div',
                 { className: 'bg-white border-t px-4 py-2.5 flex justify-end shrink-0' },
