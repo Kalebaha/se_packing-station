@@ -1,9 +1,8 @@
 import { formatToNumber } from '../utils.js';
 
 const h = React.createElement;
-const { memo, useMemo } = React;
 
-export const TaskListPanel = memo(function TaskListPanel({
+export const TaskListPanel = React.memo(function TaskListPanel({
     tasks,
     rawTasks,
     sortedTasks,
@@ -18,7 +17,7 @@ export const TaskListPanel = memo(function TaskListPanel({
     onToggleTaskDetails,
     onToggleDiscrepancy
 }) {
-    const rawDetailsByRef = useMemo(() => {
+    const rawDetailsByRef = React.useMemo(() => {
         const map = new Map();
         for (let i = 0; i < rawTasks.length; i++) {
             const rt = rawTasks[i];
