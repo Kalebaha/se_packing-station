@@ -1,1 +1,114 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HUPAST Modular — Етап 2 (API & Cache Check)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="bg-slate-100 text-slate-800 p-4">
+    <div class="max-w-3xl mx-auto bg-white rounded-lg shadow-sm border border-slate-200 p-5 space-y-4">
+        <div class="flex items-center justify-between border-b pb-3">
+            <div class="flex items-center gap-2">
+                <i class="fa-solid fa-layer-group text-blue-600 text-xl"></i>
+                <div>
+                    <h1 class="text-base font-bold text-slate-800">HUPAST (GitHub Pages + Google Sheets) — Етап 2</h1>
+                    <p class="text-[11px] text-slate-500">Перевірка модулів, Google Apps Script API та кешу IndexedDB</p>
+                </div>
+            </div>
+            <span id="apiBadge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border">
+                Очікування перевірки
+            </span>
+        </div>
 
+        <div class="flex flex-wrap gap-2">
+            <button id="btnPing" type="button" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded text-xs font-bold">
+                <i class="fa-solid fa-plug mr-1"></i> Перевірити з'єднання (Ping)
+            </button>
+            <button id="btnLoadMaster" type="button" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded text-xs font-bold">
+                <i class="fa-solid fa-database mr-1"></i> Завантажити MasterData з Sheets
+            </button>
+            <button id="btnTestSound" type="button" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded text-xs font-bold">
+                <i class="fa-solid fa-volume-high mr-1"></i> Тест звуку
+            </button>
+        </div>
+
+        <div class="bg-slate-900 text-emerald-300 font-mono text-[11px] rounded p-3 h-56 overflow-y-auto" id="logBox">
+            <div>[INIT] Модульний каркас завантажено. Натисніть «Перевірити з'єднання (Ping)».</div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { APP_CONFIG } from './js/config.js';
+        import { sheetsApi, cacheMasterData, getCachedMasterData } from './js/api.js';
+        import { buildMasterLookup } from './js/utils.js';
+        import { sound } from './js/sound.js';
+
+        const logBox = document.getElementById('logBox');
+        const apiBadge = document.getElementById('apiBadge');
+
+        function log(msg, isError = false) {
+            const line = document.createElement('div');
+            if (isError) line.className = 'text-rose-400';
+            const time = new Date().toLocaleTimeString();
+            line.textContent = `[${time}] ${msg}`;
+            logBox.appendChild(line);
+            logBox.scrollTop = logBox.scrollHeight;
+        }
+
+        function setBadge(online, text) {
+            apiBadge.textContent = text;
+            apiBadge.className = online
+                ? 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300'
+                : 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300';
+        }
+
+        // Перевіримо локальний кеш при старті
+        const cached = await getCachedMasterData();
+        if (cached?.rows?.length) {
+            log(`Знайдено кеш MasterData у IndexedDB: ${cached.rows.length} записів.`);
+        } else {
+            log('Локальний кеш MasterData у IndexedDB поки порожній.');
+        }
+
+        document.getElementById('btnPing').addEventListener('click', async () => {
+            log(`Запит до: ${APP_CONFIG.sheetsApiUrl}?action=ping`);
+            try {
+                const res = await sheetsApi.ping();
+                setBadge(true, 'Google Sheets Online');
+                log(`Успіх: ${res.message} (${res.timestamp})`);
+                sound.playSuccess();
+            } catch (err) {
+                setBadge(false, 'Помилка API');
+                log(`Помилка Ping: ${err.message}`, true);
+                sound.playError();
+            }
+        });
+
+        document.getElementById('btnLoadMaster').addEventListener('click', async () => {
+            log('Отримання MasterData з аркуша MasterData...');
+            try {
+                const res = await sheetsApi.fetchMasterData();
+                const rows = res.data || [];
+                await cacheMasterData(rows);
+                const lookup = buildMasterLookup(rows);
+                setBadge(true, `MasterData: ${rows.length} ряд.`);
+                log(`Завантажено та закешовано ${rows.length} записів (унікальних Ref: ${lookup.byRef.size}, EAN: ${lookup.byEan.size}).`);
+                sound.playSuccess();
+            } catch (err) {
+                setBadge(false, 'Помилка MasterData');
+                log(`Помилка завантаження MasterData: ${err.message}`, true);
+                sound.playError();
+            }
+        });
+
+        document.getElementById('btnTestSound').addEventListener('click', () => {
+            sound.playSaveHu();
+            log('Відтворено звуковий сигнал SaveHU.');
+        });
+    </script>
+</body>
+</html>
