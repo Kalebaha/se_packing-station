@@ -11,8 +11,20 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
     <link rel="stylesheet" href="css/styles.css">
+    <script>
+        function showBootError(msg) {
+            const box = document.getElementById('boot-error');
+            if (box) {
+                box.classList.remove('hidden');
+                box.textContent = 'Помилка завантаження додатку: ' + msg;
+            }
+        }
+        window.addEventListener('error', (e) => showBootError(e.message || String(e.error || e)));
+        window.addEventListener('unhandledrejection', (e) => showBootError(e.reason?.message || String(e.reason || e)));
+    </script>
 </head>
 <body class="bg-slate-100 text-slate-800">
+    <div id="boot-error" class="hidden m-4 p-4 rounded-md bg-rose-100 border border-rose-400 text-rose-900 font-mono text-xs"></div>
     <div id="root"></div>
 
     <script type="module">
@@ -24,29 +36,28 @@
         import { SessionDataModal } from './js/components/SessionDataModal.js';
 
         const h = React.createElement;
-        const { useState, useEffect, useMemo, useCallback } = React;
 
         function App() {
-            const [sessions, setSessions] = useState([]);
-            const [isLoadingSessions, setIsLoadingSessions] = useState(false);
-            const [activeSession, setActiveSession] = useState(null);
-            const [isSyncing, setIsSyncing] = useState(false);
-            const [showDataModal, setShowDataModal] = useState(false);
+            const [sessions, setSessions] = React.useState([]);
+            const [isLoadingSessions, setIsLoadingSessions] = React.useState(false);
+            const [activeSession, setActiveSession] = React.useState(null);
+            const [isSyncing, setIsSyncing] = React.useState(false);
+            const [showDataModal, setShowDataModal] = React.useState(false);
 
-            const [masterData, setMasterData] = useState([]);
-            const [tasks, setTasks] = useState([]);
-            const [rawTasks, setRawTasks] = useState([]);
-            const [hus, setHus] = useState([]);
+            const [masterData, setMasterData] = React.useState([]);
+            const [tasks, setTasks] = React.useState([]);
+            const [rawTasks, setRawTasks] = React.useState([]);
+            const [hus, setHus] = React.useState([]);
 
-            const [taskFilter, setTaskFilter] = useState('all');
-            const [taskSort, setTaskSort] = useState('default');
-            const [taskSearchTerm, setTaskSearchTerm] = useState('');
-            const [expandedTaskRefs, setExpandedTaskRefs] = useState({});
-            const [statusBanner, setStatusBanner] = useState({ type: 'info', text: 'Ініціалізація...' });
+            const [taskFilter, setTaskFilter] = React.useState('all');
+            const [taskSort, setTaskSort] = React.useState('default');
+            const [taskSearchTerm, setTaskSearchTerm] = React.useState('');
+            const [expandedTaskRefs, setExpandedTaskRefs] = React.useState({});
+            const [statusBanner, setStatusBanner] = React.useState({ type: 'info', text: 'Ініціалізація...' });
 
-            const masterLookup = useMemo(() => buildMasterLookup(masterData), [masterData]);
+            const masterLookup = React.useMemo(() => buildMasterLookup(masterData), [masterData]);
 
-            const snRequiredMaterialsSet = useMemo(() => {
+            const snRequiredMaterialsSet = React.useMemo(() => {
                 const set = new Set();
                 rawTasks.forEach(r => {
                     if (String(r.Pofl || '').trim().toUpperCase() === 'Z001') set.add(r.Material);
@@ -57,7 +68,7 @@
                 return set;
             }, [rawTasks, tasks]);
 
-            const sortedTasks = useMemo(() => {
+            const sortedTasks = React.useMemo(() => {
                 let res = [...tasks];
                 if (taskFilter === 'remaining') res = res.filter(t => t.Packed_Qty < t.Planned_Qty && !t.discrepancy_fixed);
                 else if (taskFilter === 'packed') res = res.filter(t => t.Packed_Qty >= t.Planned_Qty);
@@ -82,7 +93,7 @@
                 return res;
             }, [tasks, taskFilter, taskSort, taskSearchTerm, snRequiredMaterialsSet, masterLookup]);
 
-            const refreshSessions = useCallback(async () => {
+            const refreshSessions = React.useCallback(async () => {
                 setIsLoadingSessions(true);
                 try {
                     const res = await sheetsApi.getSessions();
@@ -94,7 +105,7 @@
                 }
             }, []);
 
-            const loadSessionById = useCallback(async (sessionId) => {
+            const loadSessionById = React.useCallback(async (sessionId) => {
                 setIsSyncing(true);
                 try {
                     const res = await sheetsApi.getSessionData(sessionId);
@@ -128,16 +139,16 @@
                 }
             }, []);
 
-            // Початкове завантаження MasterData та сесії
-            useEffect(() => {
+            React.useEffect(() => {
+                let active = true;
                 (async () => {
                     const cachedMaster = await getCachedMasterData();
-                    if (cachedMaster?.rows?.length) {
+                    if (active && cachedMaster?.rows?.length) {
                         setMasterData(cachedMaster.rows);
                     }
                     try {
                         const remoteMaster = await sheetsApi.fetchMasterData();
-                        if (Array.isArray(remoteMaster.data)) {
+                        if (active && Array.isArray(remoteMaster.data)) {
                             setMasterData(remoteMaster.data);
                             await cacheMasterData(remoteMaster.data);
                         }
@@ -145,22 +156,24 @@
                         console.warn('MasterData remote sync skipped:', e.message);
                     }
 
+                    if (!active) return;
                     await refreshSessions();
 
                     const savedSessionId = localStorage.getItem(APP_CONFIG.storageKeys.activeSessionId);
                     const cachedSnap = await getCachedSessionSnapshot();
-                    if (cachedSnap?.session && (!savedSessionId || String(cachedSnap.session.SessionId) === String(savedSessionId))) {
+                    if (active && cachedSnap?.session && (!savedSessionId || String(cachedSnap.session.SessionId) === String(savedSessionId))) {
                         setActiveSession(cachedSnap.session);
                         setTasks(cachedSnap.tasks || []);
                         setRawTasks(cachedSnap.rawTasks || []);
                         setHus(cachedSnap.hus || []);
                     }
-                    if (savedSessionId) {
+                    if (active && savedSessionId) {
                         await loadSessionById(savedSessionId);
-                    } else {
+                    } else if (active) {
                         setStatusBanner({ type: 'info', text: 'Готово до роботи. Створіть або оберіть сесію у меню «Сесії та Дані».' });
                     }
                 })();
+                return () => { active = false; };
             }, [refreshSessions, loadSessionById]);
 
             const handleCreateSession = async ({ companyName, shipment }) => {
@@ -253,7 +266,7 @@
                 }
             };
 
-            const handleToggleDiscrepancy = useCallback(async (reference) => {
+            const handleToggleDiscrepancy = React.useCallback(async (reference) => {
                 if (!activeSession) return;
                 const nextTasks = tasks.map(t => t.Reference === reference ? { ...t, discrepancy_fixed: !t.discrepancy_fixed } : t);
                 setTasks(nextTasks);
@@ -265,7 +278,7 @@
                 }
             }, [activeSession, tasks, rawTasks, hus]);
 
-            const handleToggleTaskDetails = useCallback((ref) => {
+            const handleToggleTaskDetails = React.useCallback((ref) => {
                 setExpandedTaskRefs(prev => ({ ...prev, [ref]: !prev[ref] }));
             }, []);
 
@@ -275,7 +288,6 @@
             return h(
                 'div',
                 { className: 'min-h-screen flex flex-col p-2.5 gap-2.5 max-w-6xl mx-auto' },
-                // Header
                 h(
                     'header',
                     { className: 'bg-white border border-slate-200 rounded-md px-3.5 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2' },
@@ -317,8 +329,6 @@
                         )
                     )
                 ),
-
-                // Status bar
                 h(
                     'div',
                     {
@@ -333,8 +343,6 @@
                     h('span', null, isSyncing ? 'Синхронізація з Google Sheets...' : statusBanner.text),
                     h('span', { className: 'font-mono text-[11px]' }, `MasterData: ${masterData.length} ряд.`)
                 ),
-
-                // Content area
                 h(
                     'div',
                     { className: 'grid grid-cols-12 gap-2.5 flex-1 min-h-[460px]' },
@@ -365,7 +373,6 @@
                         h('div', { className: 'text-[11px] max-w-md' }, 'На цьому етапі перевіряємо створення сесій, запис завдань з Excel у Google Таблицю, фільтрацію, пошук та деталі комірок.')
                     )
                 ),
-
                 h(SessionDataModal, {
                     isOpen: showDataModal,
                     onClose: () => setShowDataModal(false),
